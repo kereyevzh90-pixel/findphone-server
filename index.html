@@ -1,0 +1,45 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Найти телефон</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee}
+#bar{padding:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1c1c1c}
+input,button{padding:8px 10px;border-radius:6px;border:1px solid #444;background:#2a2a2a;color:#eee;font-size:15px}
+button{background:#2f7df6;border:0;cursor:pointer}#map{height:calc(100vh - 140px)}#info{padding:6px 10px;height:24px;font-size:14px}</style></head>
+<body><div id="bar"><input id="id" placeholder="ID телефона"><input id="pw" type="password" placeholder="Пароль"><button id="go">Найти</button><button id="ring" style="background:#d33">🔔 Позвонить на телефон</button></div>
+<div id="state" style="padding:8px 10px;font-weight:bold;font-size:16px"></div><div id="info">Введите ID и пароль, которые вы задали в приложении на телефоне.</div><div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+$('id').value=localStorage.fpId||'';
+const map=L.map('map').setView([48,68],4);
+const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Esri'});
+L.control.layers({'Схема':osm,'Спутник':sat}).addTo(map);
+let prevOnline=null;
+function beep(){try{const a=new (window.AudioContext||window.webkitAudioContext)();let t=a.currentTime;for(let i=0;i<8;i++){const o=a.createOscillator(),g=a.createGain();o.frequency.value=i%2?880:1175;g.gain.value=.4;o.connect(g);g.connect(a.destination);o.start(t);o.stop(t+.25);t+=.3}}catch(e){}}
+function alertOffline(msg){beep();document.title='⚠ '+msg;if('Notification' in window){if(Notification.permission==='granted')new Notification('Найти телефон',{body:msg});else if(Notification.permission!=='denied')Notification.requestPermission()}}
+let marker,circle,line,timer,first=true;
+async function load(){
+  const r=await fetch('/api/location',{method:'POST',body:JSON.stringify({id:$('id').value.trim(),password:$('pw').value})});
+  const j=await r.json();
+  if(!r.ok){$('info').textContent=r.status==429?'Слишком много попыток, подождите 10 минут':'Неверный ID или пароль';clearInterval(timer);return}
+  const st=$('state'),fmt=t=>new Date(t).toLocaleString('ru'),online=Date.now()-j.seen<70000;
+  if(prevOnline===true&&!online)alertOffline('Телефон пропал со связи!');
+  if(online)document.title='Найти телефон';
+  prevOnline=online;
+  if(online){st.style.cssText+=';background:#14532d';st.textContent='🟢 Телефон ВКЛЮЧЁН и на связи'+(j.ssid?' · Wi-Fi: '+j.ssid:'')}
+  else if(j.loc&&j.loc.shutdown&&j.loc.t>=j.seen-30000){st.style.cssText+=';background:#7f1d1d';st.textContent='🔴 Телефон ВЫКЛЮЧЕН (с '+fmt(j.loc.t)+')'+(j.loc.ssid?' · последний Wi-Fi: '+j.loc.ssid:'')}
+  else{st.style.cssText+=';background:#78350f';st.textContent='🟠 Нет связи с '+(j.seen?fmt(j.seen):'—')+' (выключен или без интернета)'+(j.ssid?' · последний Wi-Fi: '+j.ssid:'')}
+  if(!j.loc){$('info').textContent='Телефон пока не присылал координат';return}
+  const p=j.loc,ll=[p.lat,p.lon],ago=Math.round((Date.now()-p.t)/60000);
+  const ev=(j.history||[]).filter(x=>x.event).slice(-1)[0],evs=ev?`<b style="color:#f66">⚠ ${ev.event} в ${new Date(ev.t).toLocaleTimeString('ru')} — вероятно, отсюда телефон понесли прятать. </b>`:'';
+  const warn=evs+(p.shutdown?'<b style="color:#f66">⚠ Телефон был выключен в этой точке. </b>':(ago>10?'<b style="color:#fa0">⚠ Давно нет связи (выключен или без интернета). Это последняя известная точка. </b>':''));
+  $('info').innerHTML=warn+`Обновлено ${ago<1?'только что':ago+' мин назад'} · точность ~${Math.round(p.acc||0)} м · батарея ${p.battery>=0?p.battery+'%':'?'} · <a style="color:#6af" target="_blank" href="https://maps.google.com/?q=${p.lat},${p.lon}">Google Maps</a>`;
+  marker?marker.setLatLng(ll):marker=L.marker(ll).addTo(map);
+  circle?circle.setLatLng(ll).setRadius(p.acc||20):circle=L.circle(ll,{radius:p.acc||20}).addTo(map);
+  const h=j.history.map(x=>[x.lat,x.lon]);line?line.setLatLngs(h):line=L.polyline(h,{color:'#f90'}).addTo(map);
+  if(first){map.setView(ll,18);first=false}
+}
+$('ring').onclick=async()=>{const r=await fetch('/api/ring',{method:'POST',body:JSON.stringify({id:$('id').value.trim(),password:$('pw').value})});alert(r.ok?'Команда отправлена: телефон зазвонит в течение ~20 секунд (если включён и есть интернет)':'Неверный ID или пароль')};
+$('go').onclick=()=>{prevOnline=null;if('Notification' in window&&Notification.permission==='default')Notification.requestPermission();localStorage.fpId=$('id').value.trim();first=true;clearInterval(timer);load();timer=setInterval(load,15000)};
+</script></body></html>
